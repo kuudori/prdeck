@@ -38,6 +38,9 @@ export const tokenStore = (() => {
 const SETTINGS_DEFAULTS = {
   includeInvolves: true,
   watchRepos: [],
+  // Repo name -> logins. A repo listed here tracks only PRs by those
+  // authors; a repo not listed (or with an empty list) tracks everyone.
+  repoAuthors: {},
   watchOrgs: [],
   watchUsers: [],
   intervalMinutes: 5,
@@ -58,6 +61,7 @@ export const settingsStore = (() => {
   store.update((s) => {
     const next = { ...SETTINGS_DEFAULTS, ...s };
     if (!Array.isArray(next.watchUsers)) next.watchUsers = [];
+    if (!next.repoAuthors || typeof next.repoAuthors !== 'object') next.repoAuthors = {};
     // Older versions stored the pause as hours, 0 meaning never.
     if ('pauseAfterHours' in s && !('backgroundRefresh' in s)) {
       const h = Number(s.pauseAfterHours) || 0;

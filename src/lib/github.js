@@ -67,6 +67,15 @@ query RepoSearch($q: String!) {
   }
 }`;
 
+const TEAM_QUERY = `
+query Team($org: String!, $slug: String!) {
+  organization(login: $org) {
+    team(slug: $slug) {
+      members(first: 100) { totalCount nodes { login } }
+    }
+  }
+}`;
+
 const COUNT_QUERY = `
 query Count($q: String!) {
   search(query: $q, type: ISSUE, first: 0) { issueCount }
@@ -98,10 +107,96 @@ export function syncWindows(cfg) {
   };
 }
 
+// GitHub rejects search queries over 256 characters. The longest prefix and
+// suffix around an axis (the incremental sync's `is:pr archived:false` plus
+// `updated:>=<datetime>`, or the open query's `created:>=` clause) is under
+// 60, so an axis up to this length always fits.
+const MAX_AXIS_LEN = 190;
+
+// Largest team a repo's author list can expand. Bigger teams need many
+// queries per sync and are unlikely to be "my team".
+const MAX_TEAM_MEMBERS = 100;
+
+// Entries in a repo's author list are logins, or `org/team` for a team.
+export function isTeamEntry(entry) {
+  return entry.includes('/');
+}
+
+// Members of a team, or null if the team doesn't exist or the token can't
+// see it. Member lists can be partial for tokens that can't read the org.
+export async function fetchTeamMembers(entry, token) {
+  const [org, slug] = entry.split('/');
+  if (!org || !slug) return null;
+  const { data } = await runQuery(TEAM_QUERY, { org, slug }, token);
+  const members = data?.organization?.team?.members;
+  if (!members) return null;
+  return { total: members.totalCount, logins: members.nodes.map((n) => n.login) };
+}
+
+// Teams the user belongs to in the given orgs, as { entry: 'org/team',
+// members }. One request with an alias per org; orgs the token can't read
+// just come back empty. Teams too big to use are left out.
+export async function fetchMyTeams(orgs, userLogin, token) {
+  if (!userLogin || orgs.length === 0) return [];
+  const fields = orgs
+    .map((o, i) => `o${i}: organization(login: ${JSON.stringify(o)}) { login teams(first: 50, userLogins: [$login]) { nodes { slug members { totalCount } } } }`)
+    .join('\n');
+  const { data } = await runQuery(`query MyTeams($login: String!) {\n${fields}\n}`, { login: userLogin }, token);
+  return Object.values(data || {})
+    .filter(Boolean)
+    .flatMap((org) => (org.teams?.nodes || []).map((t) => ({ entry: `${org.login}/${t.slug}`, members: t.members.totalCount })))
+    .filter((t) => t.members <= MAX_TEAM_MEMBERS);
+}
+
+// Settings with every team in the repo author lists replaced by its current
+// members, so syncs pick up people joining or leaving. Fails instead of
+// dropping a team: a repo whose list came out empty would track everyone.
+export async function resolveTeams(cfg, token) {
+  const lists = cfg.repoAuthors || {};
+  const teams = [...new Set(Object.values(lists).flat().filter(isTeamEntry))];
+  if (teams.length === 0) return cfg;
+  const found = await mapLimit(teams, CONCURRENCY, (t) => fetchTeamMembers(t, token));
+  const members = new Map();
+  teams.forEach((t, i) => {
+    const m = found[i];
+    if (!m) throw appError('graphql', `Team ${t} not found, or your token can't see it`);
+    if (m.logins.length === 0) throw appError('graphql', `Team ${t} has no members your token can see`);
+    if (m.total > MAX_TEAM_MEMBERS) throw appError('graphql', `Team ${t} has ${m.total} members; at most ${MAX_TEAM_MEMBERS} are supported`);
+    members.set(t, m.logins);
+  });
+  const repoAuthors = {};
+  for (const [repo, list] of Object.entries(lists)) {
+    const seen = new Map();
+    for (const e of list.flatMap((e) => members.get(e) || [e])) seen.set(e.toLowerCase(), e);
+    repoAuthors[repo] = [...seen.values()];
+  }
+  return { ...cfg, repoAuthors };
+}
+
+// A repo limited to some authors becomes `repo:x author:a author:b ...`;
+// GitHub ORs repeated author: qualifiers. Long author lists are split over
+// several axes so each query stays under the length limit.
+function repoAxes(repo, authors) {
+  const base = `repo:${repo}`;
+  if (!authors?.length) return [base];
+  const axes = [];
+  let cur = base;
+  for (const a of authors) {
+    const term = ` author:${a}`;
+    if (cur !== base && cur.length + term.length > MAX_AXIS_LEN) {
+      axes.push(cur);
+      cur = base;
+    }
+    cur += term;
+  }
+  axes.push(cur);
+  return axes;
+}
+
 function scopeAxes(cfg, userLogin) {
   const axes = [];
   if (cfg.includeInvolves && userLogin) axes.push(`involves:${userLogin}`);
-  for (const r of cfg.watchRepos || []) axes.push(`repo:${r}`);
+  for (const r of cfg.watchRepos || []) axes.push(...repoAxes(r, cfg.repoAuthors?.[r]));
   for (const o of cfg.watchOrgs || []) axes.push(`org:${o}`);
   for (const u of cfg.watchUsers || []) axes.push(`user:${u}`);
   return axes;

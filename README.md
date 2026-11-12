@@ -64,7 +64,11 @@ prdeck  [Tracking  you · 3 repos · 1 org ▾]        ● Updated 2 min ago  [W
 ### Scope panel (Tracking)
 
 - **PRs involving you.** On or off.
-- **Repositories.** Every open PR in each. Add with the same picker as in setup.
+- **Repositories.** Every open PR in each. Add with the same picker as in setup. Click *everyone* next to a repo to limit it to PRs opened by a team or by specific people. This is for a busy shared repo where only your team's PRs matter.
+  - Each repo has its own list of teams (`org/team`, or a team page URL) and GitHub logins.
+  - The teams you belong to are offered as one-click adds, followed by entries already used on your other repos.
+  - A team is looked up again on every refresh, so people joining or leaving it are picked up. Teams over 100 members are not supported.
+  - Your token must be able to see the team and its members (classic tokens need `read:org`). If it can't, the refresh stops with an error instead of falling back to every PR in the repo.
 - **Whole organizations.** Every open PR in every repo of an org. This is a separate, deliberate choice: each tracked org shows how many open PRs it has, with a warning that busy orgs get slow and stop at GitHub's 1,000-result search limit. *Track a whole org* suggests the orgs you work in, or takes any name.
 - **How far back.** Open PRs created in the last 30 days, 90 days (default), year, or any time.
 
@@ -160,7 +164,8 @@ src/
   components/
     FirstRun.svelte      Two-step setup: connect GitHub, choose what to track.
     Header.svelte        Tracking button, status, Watching, refresh menu, settings.
-    ScopePanel.svelte    What prdeck tracks: involves-you, repos, whole orgs, age.
+    ScopePanel.svelte    What prdeck tracks: involves-you, repos (optionally limited
+                         to teams or people), whole orgs, age.
     SettingsPanel.svelte Token, refreshing, CI, notifications, local data.
     Drawer.svelte        Side panel shell used by Scope and Settings.
     TokenForm.svelte     Token input (checked before saving) and token help.
@@ -173,7 +178,9 @@ src/
     github.js            GraphQL fetch. Full sync: one query per scope for open
                          PRs plus one for recent merges. Incremental sync: one
                          updated-since query per scope plus a by-id refetch of
-                         PRs with CI still running. Also token/org/repo lookups.
+                         PRs with CI still running. Repos limited to teams or
+                         people search with author: terms; teams expand to their
+                         members before each sync. Also token/org/repo lookups.
     account.js           What the token sees (user, orgs, recent repos, token
                          kind), cached for a day.
     cache.js             IndexedDB stores: prs, viewed, observed, etags, meta

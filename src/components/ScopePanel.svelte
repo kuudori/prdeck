@@ -2,9 +2,9 @@
   import { onMount } from 'svelte';
   import Drawer from './Drawer.svelte';
   import RepoPicker from './RepoPicker.svelte';
-  import { settingsStore, tokenStore, accountStore } from '../lib/stores.js';
+  import { settingsStore, tokenStore, accountStore, userLoginStore } from '../lib/stores.js';
   import { ensureAccount } from '../lib/account.js';
-  import { fetchOwner, countOpenPRs } from '../lib/github.js';
+  import { fetchOwner, countOpenPRs, fetchTeamMembers, fetchMyTeams, isTeamEntry } from '../lib/github.js';
 
   export let onClose = () => {};
   export let onChange = () => {};
@@ -44,7 +44,117 @@
   }
 
   function removeRepo(name) {
-    update({ watchRepos: repos.filter((r) => r !== name) });
+    const { [name]: _, ...rest } = s.repoAuthors || {};
+    update({ watchRepos: repos.filter((r) => r !== name), repoAuthors: rest });
+  }
+
+  // Per-repo author lists: which repo's editor is open, and its add form.
+  let editingRepo = null;
+  let authorText = '';
+  let authorBusy = false;
+  let authorError = '';
+
+  $: repoAuthors = s.repoAuthors || {};
+  // Your teams, then entries already listed on other repos, offered as
+  // one-click adds.
+  let myTeams = null;
+  $: if (editingRepo && myTeams === null) loadMyTeams();
+  $: authorSuggestions = editingRepo
+    ? [...new Set([
+        ...(myTeams || []).map((t) => t.entry),
+        ...Object.entries(repoAuthors).filter(([r]) => r !== editingRepo && repos.includes(r)).flatMap(([, l]) => l),
+      ])].filter((l) => !(repoAuthors[editingRepo] || []).some((x) => x.toLowerCase() === l.toLowerCase()))
+    : [];
+
+  async function loadMyTeams() {
+    myTeams = [];
+    const login = $accountStore?.user?.login || $userLoginStore;
+    const orgs = ($accountStore?.orgs || []).filter((o) => o.kind !== 'user').map((o) => o.login);
+    try {
+      const teams = await fetchMyTeams(orgs, login, $tokenStore);
+      myTeams = teams;
+      teamSizes = { ...teamSizes, ...Object.fromEntries(teams.map((t) => [t.entry, t.members])) };
+    } catch {}
+  }
+
+  function toggleEditor(repo) {
+    editingRepo = editingRepo === repo ? null : repo;
+    authorText = '';
+    authorError = '';
+  }
+
+  function setAuthors(repo, list) {
+    const next = { ...repoAuthors };
+    if (list.length) next[repo] = list;
+    else delete next[repo];
+    update({ repoAuthors: next });
+  }
+
+  function removeAuthor(repo, login) {
+    setAuthors(repo, (repoAuthors[repo] || []).filter((x) => x !== login));
+  }
+
+  // Team entry -> member count (undefined while loading, null if unknown).
+  let teamSizes = {};
+  $: for (const e of Object.values(repoAuthors).flat()) if (isTeamEntry(e)) loadTeamSize(e);
+
+  async function loadTeamSize(team) {
+    if (team in teamSizes) return;
+    teamSizes = { ...teamSizes, [team]: undefined };
+    try {
+      const m = await fetchTeamMembers(team, $tokenStore);
+      teamSizes = { ...teamSizes, [team]: m ? m.total : null };
+    } catch {
+      teamSizes = { ...teamSizes, [team]: null };
+    }
+  }
+
+  // "@login", a profile URL, "org/team", "@org/team" or a team page URL.
+  function parseAuthor(text) {
+    const t = (text || '').trim().replace(/^@/, '').replace(/^https?:\/\/github\.com\//, '');
+    const team = t.match(/^orgs\/([^/]+)\/teams\/([^/?#]+)/) || t.match(/^([^/\s]+)\/([^/\s?#]+)$/);
+    if (team) return `${team[1]}/${team[2]}`;
+    return t.replace(/\/.*$/, '');
+  }
+
+  async function addAuthor(repo, name) {
+    const login = parseAuthor(name);
+    if (!login || authorBusy) return;
+    const list = repoAuthors[repo] || [];
+    if (list.some((x) => x.toLowerCase() === login.toLowerCase())) {
+      authorText = '';
+      return;
+    }
+    authorBusy = true;
+    authorError = '';
+    try {
+      let entry = login;
+      if (isTeamEntry(login)) {
+        const m = await fetchTeamMembers(login, $tokenStore);
+        if (!m) {
+          authorError = `No team "${login}", or your token can't see it.`;
+          return;
+        }
+        if (m.logins.length === 0) {
+          authorError = `Your token can't see any members of ${login}. It may need the read:org scope.`;
+          return;
+        }
+        teamSizes = { ...teamSizes, [login]: m.total };
+      } else {
+        const owner = await fetchOwner(login, $tokenStore);
+        if (!owner || owner.kind !== 'user') {
+          authorError = `No GitHub user named "${login}". For a team, use org/team.`;
+          return;
+        }
+        entry = owner.login;
+      }
+      setAuthors(repo, [...(s.repoAuthors?.[repo] || []), entry]);
+      authorText = '';
+    } catch (e) {
+      authorError = e.message || 'Lookup failed.';
+    } finally {
+      authorBusy = false;
+    }
   }
   function addRepo(name) {
     update({ watchRepos: [...new Set([...repos, name])] });
@@ -113,15 +223,58 @@
     </label>
 
     <section>
-      <div class="title"><h3>Repositories</h3><span class="muted">every open PR in each</span></div>
+      <div class="title"><h3>Repositories</h3><span class="muted">every open PR in each, or only from the people you pick</span></div>
       {#if repos.length > 0}
         <ul class="items">
           {#each repos as r (r)}
-            <li>
-              <span class="mono">{r}</span>
-              <button type="button" class="remove" aria-label="Stop tracking {r}" on:click={() => removeRepo(r)}>
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
-              </button>
+            {@const authors = repoAuthors[r] || []}
+            <li class="repo">
+              <div class="repo-row">
+                <span class="mono">{r}</span>
+                <button type="button" class="who" aria-expanded={editingRepo === r} on:click={() => toggleEditor(r)}>
+                  {authors.length ? authors.map((a) => (isTeamEntry(a) ? a.split('/')[1] : a)).join(', ') : 'everyone'}
+                </button>
+                <button type="button" class="remove" aria-label="Stop tracking {r}" on:click={() => removeRepo(r)}>
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                </button>
+              </div>
+              {#if editingRepo === r}
+                <div class="authors">
+                  <span class="muted small">
+                    {authors.length ? 'Only PRs opened by these people and team members:' : 'Every PR in this repo. Add a team (org/team) or people to track only PRs they open.'}
+                  </span>
+                  {#if authors.length}
+                    <div class="chips">
+                      {#each authors as a (a)}
+                        <span class="chip person">
+                          {#if isTeamEntry(a)}
+                            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="team"><circle cx="9" cy="8" r="3"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M16 5a3 3 0 0 1 0 6M21 20c0-2.6-1.6-4.8-4-5.6"/></svg>
+                            {a}
+                            {#if teamSizes[a] != null}<span class="muted">· {teamSizes[a]}</span>{/if}
+                          {:else}
+                            {a}
+                          {/if}
+                          <button type="button" class="chip-x" aria-label="Remove {a} from {r}" on:click={() => removeAuthor(r, a)}>
+                            <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                          </button>
+                        </span>
+                      {/each}
+                    </div>
+                  {/if}
+                  <form class="add-org" on:submit|preventDefault={() => addAuthor(r, authorText)}>
+                    <input type="text" aria-label="Team or GitHub login to add for {r}" placeholder="org/team or GitHub login" bind:value={authorText} disabled={authorBusy} />
+                    <button type="submit" disabled={authorBusy || !authorText.trim()}>{authorBusy ? 'Checking…' : 'Add'}</button>
+                  </form>
+                  {#if authorSuggestions.length > 0}
+                    <div class="chips">
+                      {#each authorSuggestions as l (l)}
+                        <button type="button" class="chip" on:click={() => setAuthors(r, [...authors, l])}>+ {l}{#if isTeamEntry(l) && teamSizes[l] != null} · {teamSizes[l]}{/if}</button>
+                      {/each}
+                    </div>
+                  {/if}
+                  {#if authorError}<p class="err" role="alert">{authorError}</p>{/if}
+                </div>
+              {/if}
             </li>
           {/each}
         </ul>
@@ -229,6 +382,36 @@
     border-bottom: 1px solid #eef0f3;
   }
   .items li:last-child { border-bottom: none; }
+  .items li.repo { flex-direction: column; align-items: stretch; gap: 0; }
+  .repo-row { display: flex; align-items: center; gap: 8px; }
+  .who {
+    max-width: 50%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font: inherit;
+    font-size: 12px;
+    color: #0969da;
+    background: none;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    padding: 1px 8px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .who:hover, .who[aria-expanded='true'] { border-color: #d0d7de; background: #f6f8fa; }
+  .authors { display: flex; flex-direction: column; gap: 8px; padding: 8px 4px 6px 0; }
+  .chip.person { display: inline-flex; align-items: center; gap: 4px; cursor: default; padding-right: 4px; }
+  .chip.person:hover { border-color: #d0d7de; color: inherit; }
+  .chip-x {
+    display: inline-flex;
+    padding: 2px;
+    border: none;
+    background: none;
+    color: #57606a;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+  .chip-x:hover { background: #ffebe9; color: #cf222e; }
   .tag {
     font-size: 11px;
     color: #57606a;

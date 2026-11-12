@@ -7,7 +7,7 @@
   import PRList from './components/PRList.svelte';
   import ErrorBanner from './components/ErrorBanner.svelte';
 
-  import { fullFetch, deltaFetch, scopeKey, fetchViewerLogin, fetchPRsById } from './lib/github.js';
+  import { fullFetch, deltaFetch, scopeKey, fetchViewerLogin, fetchPRsById, resolveTeams } from './lib/github.js';
   import { watchEntry, snapshot, diffEvents, isFinal, showNotification, notificationsSupported } from './lib/watch.js';
   import {
     getAllPRs,
@@ -219,7 +219,10 @@
       }
 
       const startedAt = Date.now();
-      const key = scopeKey(settings, login);
+      // Teams expand to their current members first, so the scope key
+      // changes (and forces a full sync) when a team's membership does.
+      const scope = await resolveTeams(settings, token);
+      const key = scopeKey(scope, login);
       const full =
         forceFull ||
         !sync.lastSyncAt ||
@@ -229,8 +232,8 @@
         errorStore.push({ kind: 'graphqlPartial', message: `Partial data: ${partial.errors[0].message}` });
 
       const result = full
-        ? await fullFetch(settings, login, token, onPartial)
-        : await deltaFetch(settings, login, token, sync.lastSyncAt, $prsStore, onPartial);
+        ? await fullFetch(scope, login, token, onPartial)
+        : await deltaFetch(scope, login, token, sync.lastSyncAt, $prsStore, onPartial);
       if (result.empty) return;
       const { prs } = result;
       const capped = full ? result.capped : sync.capped || [];
