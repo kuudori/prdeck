@@ -4,7 +4,7 @@ const PR_FIELDS = `
 fragment PRFields on PullRequest {
   id number title url updatedAt createdAt mergedAt isDraft state reviewDecision
   additions deletions
-  author { login avatarUrl }
+  author { login avatarUrl __typename }
   repository { nameWithOwner }
   labels(first: 10) { nodes { name color } }
   comments { totalCount }
@@ -457,6 +457,7 @@ function normalizePR(node) {
     number: node.number,
     title: node.title,
     author: node.author?.login ?? 'ghost',
+    authorIsBot: node.author?.__typename === 'Bot',
     avatarUrl: node.author?.avatarUrl ?? null,
     url: node.url,
     headSha,

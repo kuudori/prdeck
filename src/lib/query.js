@@ -59,7 +59,7 @@ function dateMatch(isoDate, spec) {
 
 const FIELD_MATCHERS = {
   title: (pr, v) => has(pr.title, v),
-  author: (pr, v) => eq(pr.author, v),
+  author: (pr, v) => eq(v, 'bot') ? pr.authorIsBot === true : eq(pr.author, v),
   repo: (pr, v) => eq(pr.repo, v),
   label: (pr, v) => (pr.labels || []).some((l) => eq(l.name, v)),
   status: (pr, v) => eq(pr.status, v),
@@ -230,8 +230,10 @@ export function suggestValues(field, prs) {
     seen.add(v);
     out.push(v);
   };
-  if (field === 'author') for (const p of prs) pick(p.author);
-  else if (field === 'repo') for (const p of prs) pick(p.repo);
+  if (field === 'author') {
+    pick('bot');
+    for (const p of prs) pick(p.author);
+  } else if (field === 'repo') for (const p of prs) pick(p.repo);
   else if (field === 'label') for (const p of prs) for (const l of (p.labels || [])) pick(l.name);
   out.sort();
   return out;

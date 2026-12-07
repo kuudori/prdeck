@@ -20,9 +20,9 @@
     { q: '"fix flaky"', what: 'title contains the exact phrase' },
     { q: '-wip', what: 'title does not contain "wip"' },
     { q: 'author:alice', what: 'opened by alice' },
+    { q: 'author:bot', what: 'bots only (-author:bot hides them)' },
     { q: 'repo:acme/api', what: 'in this repo (exact)' },
-    { q: 'repo:~fleet', what: '~ means contains: any repo with "fleet"' },
-    { q: '-author:~bot', what: 'hide every bot' },
+    { q: 'repo:~api', what: '~ means contains: any repo with "api"' },
     { q: 'label:lgtm', what: 'has the label (label:~ for contains)' },
     { q: 'review:approved', what: 'approved, changes-requested, review-required, none' },
     { q: 'ci:failure', what: 'success, failure, pending, error, none', ci: true },
@@ -148,7 +148,7 @@
     <input
       type="text"
       aria-label="Search PRs"
-      placeholder="Search titles, or try  repo:~fleet  -is:draft  review:approved"
+      placeholder="Search titles, or try  repo:~api  -is:draft  review:approved"
       bind:this={inputEl}
       value={queryText}
       on:input={onInput}

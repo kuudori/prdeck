@@ -173,6 +173,8 @@
       getMeta('sync'),
     ]);
     sync = syncMeta || {};
+    // Refresh PRs cached before the GraphQL query included the author type.
+    if (cached.some((pr) => pr.authorIsBot === undefined)) sync.scopeKey = null;
     lastRefreshAtStore.set(sync.lastSyncAt || 0);
     cappedStore.set(sync.capped || []);
     prsStore.set(cached);
@@ -503,7 +505,9 @@
     if (document.hidden) hiddenSince = Date.now();
     await hydrateFromCache();
     bootDone = true;
-    if (hasToken && hasScope && Date.now() - $lastRefreshAtStore > FRESH_MS) await refresh('initial');
+    if (hasToken && hasScope && (!sync.scopeKey || Date.now() - $lastRefreshAtStore > FRESH_MS)) {
+      await refresh('initial');
+    }
     scheduleTick();
     scheduleWatchPoll();
     scheduleVersionCheck();
